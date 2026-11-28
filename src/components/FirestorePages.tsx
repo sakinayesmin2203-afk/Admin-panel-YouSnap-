@@ -57,6 +57,7 @@ import {
   isRecordDeleted,
   isUserDeleted,
   normalizeMediaDoc,
+  normalizeMonetizationRequestRecord,
   normalizeUserDoc,
 } from '../lib/firestoreAdapters';
 
@@ -1205,18 +1206,10 @@ export const MonetizationPage = () => {
           .filter((docSnap) => !isRecordDeleted(docSnap.data()))
           .map(docSnap => {
             const rawData = docSnap.data();
-            const rawStatus = String(rawData.status || 'Pending').trim().toLowerCase();
-            const normalizedStatus =
-              rawStatus === 'approved' || rawStatus === 'active' || rawStatus === 'monetized'
-                ? 'Approved'
-                : rawStatus === 'rejected' || rawStatus === 'revoked' || rawStatus === 'declined'
-                ? 'Rejected'
-                : 'Pending';
             return {
               ...rawData,
               id: docSnap.id,
               userId: rawData.userId || rawData.uid || rawData.creatorId || rawData.applicantId || '',
-              status: normalizedStatus,
               fromUserDoc: false
             };
           });
@@ -1275,10 +1268,18 @@ export const MonetizationPage = () => {
   // Merge explicit monetization_requests with any users who explicitly applied / are approved / rejected
   const combinedRequests = React.useMemo(() => {
     const hasLoadedUsers = usersLoaded && Object.keys(usersMap).length > 0;
-    const merged: any[] = requests.filter((r: any) => {
-      if (!hasLoadedUsers || !r.userId) return true;
-      const matched = usersMap[r.userId];
-      return Boolean(matched && !isUserDeleted(matched));
+    const merged: any[] = [];
+    requests.forEach((r: any) => {
+      const matched = r.userId ? usersMap[r.userId] : undefined;
+      if (hasLoadedUsers && r.userId && (!matched || isUserDeleted(matched))) {
+        return;
+      }
+      const normalized = normalizeMonetizationRequestRecord(r, matched);
+      if (!normalized) return;
+      merged.push({
+        ...r,
+        status: normalized.status,
+      });
     });
     const existingUserIds = new Set<string>(
       merged.map((r: any) => String(r.userId || r.uid || '')).filter(Boolean)

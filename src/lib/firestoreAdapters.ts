@@ -66,7 +66,43 @@ export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | 
   const photoUploadsCount = Number(data.photoUploadsCount ?? 0);
   const storiesUploadedCount = Number(data.storiesUploadedCount ?? 0);
   const videoViewsCount = Number(data.videoViewsCount ?? 0);
-  const monetizationStatus = data.monetizationStatus || data.monetization || (data.isMonetized ? 'Approved' : 'Not Applied');
+  const rawMonetizationString =
+    typeof data.monetizationStatus === 'string' && data.monetizationStatus.trim()
+      ? data.monetizationStatus.trim()
+      : typeof data.monetization === 'string' && data.monetization.trim()
+      ? data.monetization.trim()
+      : '';
+  const rawMonetizationLower = rawMonetizationString.toLowerCase();
+  const isExplicitlyMonetized = data.isMonetized === true || data.monetizationApproved === true;
+  const isExplicitlyNotMonetized = data.isMonetized === false || data.monetizationApproved === false;
+  const isPendingStatusText =
+    rawMonetizationLower === 'pending' ||
+    rawMonetizationLower === 'applied' ||
+    rawMonetizationLower === 'requested' ||
+    rawMonetizationLower === 'submitted' ||
+    rawMonetizationLower === 'in_review' ||
+    rawMonetizationLower === 'in review' ||
+    rawMonetizationLower === 'under_review' ||
+    rawMonetizationLower === 'under review' ||
+    rawMonetizationLower === 'waiting';
+  const isRejectedStatusText =
+    rawMonetizationLower === 'rejected' ||
+    rawMonetizationLower === 'revoked' ||
+    rawMonetizationLower === 'declined' ||
+    rawMonetizationLower === 'denied';
+  const isApprovedStatusText =
+    rawMonetizationLower === 'approved' ||
+    rawMonetizationLower === 'monetized';
+
+  const monetizationStatus = isExplicitlyMonetized
+    ? 'Approved'
+    : data.monetizationRejected === true || isRejectedStatusText
+    ? 'Rejected'
+    : data.monetizationApplied === true || data.monetizationRequested === true || isPendingStatusText
+    ? 'Pending'
+    : !isExplicitlyNotMonetized && isApprovedStatusText
+    ? 'Approved'
+    : 'Not Applied';
 
   const rawStatusLower = String(data.status || data.accountStatus || '').trim().toLowerCase();
   const normalizedUserStatus =
@@ -122,11 +158,31 @@ export function getUserMonetizationApplicationStatus(
   user: any
 ): 'Pending' | 'Approved' | 'Rejected' | null {
   if (!user) return null;
-  if (user.isMonetized === true) return 'Approved';
 
-  const raw = String(user.monetizationStatus || user.monetization || '')
+  const isExplicitlyMonetized = user.isMonetized === true || user.monetizationApproved === true;
+  const isExplicitlyNotMonetized = user.isMonetized === false || user.monetizationApproved === false;
+
+  if (isExplicitlyMonetized) return 'Approved';
+
+  const raw = (
+    typeof user.monetizationStatus === 'string' && user.monetizationStatus.trim()
+      ? user.monetizationStatus
+      : typeof user.monetization === 'string'
+      ? user.monetization
+      : ''
+  )
     .trim()
     .toLowerCase();
+
+  if (
+    raw === 'rejected' ||
+    raw === 'revoked' ||
+    raw === 'declined' ||
+    raw === 'denied' ||
+    user.monetizationRejected === true
+  ) {
+    return 'Rejected';
+  }
 
   if (
     raw === 'pending' ||
@@ -144,12 +200,152 @@ export function getUserMonetizationApplicationStatus(
     return 'Pending';
   }
 
-  if (raw === 'approved' || raw === 'active' || raw === 'monetized' || raw === 'enabled') {
+  if (!isExplicitlyNotMonetized && (raw === 'approved' || raw === 'monetized')) {
     return 'Approved';
   }
 
-  if (raw === 'rejected' || raw === 'revoked' || raw === 'declined' || raw === 'denied') {
-    return 'Rejected';
+  return null;
+}
+
+const NON_APPLIED_MONETIZATION_STATUSES = new Set([
+  'not applied',
+  'not_applied',
+  'notapplied',
+  'none',
+  'unapplied',
+  'eligible',
+  'ineligible',
+  'locked',
+  'disabled',
+  'inactive',
+  'draft',
+  'false',
+  'null',
+  'undefined',
+]);
+
+export function normalizeMonetizationRequestRecord(
+  req: any,
+  matchedUser?: any
+): { status: 'Pending' | 'Approved' | 'Rejected' } | null {
+  if (!req || isRecordDeleted(req)) return null;
+
+  const rawStatus =
+    typeof req.status === 'string'
+      ? req.status.trim().toLowerCase()
+      : typeof req.monetizationStatus === 'string'
+      ? req.monetizationStatus.trim().toLowerCase()
+      : '';
+
+  if (rawStatus && NON_APPLIED_MONETIZATION_STATUSES.has(rawStatus)) {
+    return null;
+  }
+
+  const hasExplicitPendingStatus =
+    rawStatus === 'pending' ||
+    rawStatus === 'applied' ||
+    rawStatus === 'requested' ||
+    rawStatus === 'submitted' ||
+    rawStatus === 'in_review' ||
+    rawStatus === 'in review' ||
+    rawStatus === 'under_review' ||
+    rawStatus === 'under review' ||
+    rawStatus === 'waiting';
+
+  const hasExplicitRejectedStatus =
+    rawStatus === 'rejected' ||
+    rawStatus === 'revoked' ||
+    rawStatus === 'declined' ||
+    rawStatus === 'denied';
+
+  const hasExplicitApprovedStatus =
+    rawStatus === 'approved' ||
+    rawStatus === 'monetized';
+
+  const hasGenericActiveStatus =
+    rawStatus === 'active' ||
+    rawStatus === 'enabled';
+
+  const explicitlyNotApplied =
+    req.applied === false ||
+    req.monetizationApplied === false ||
+    req.hasApplied === false;
+
+  const userIsExplicitlyMonetized =
+    req.isMonetized === true ||
+    req.monetizationApproved === true ||
+    matchedUser?.isMonetized === true ||
+    matchedUser?.monetizationApproved === true;
+
+  const userIsExplicitlyNotMonetized =
+    req.isMonetized === false ||
+    (matchedUser ? matchedUser.isMonetized === false && matchedUser.monetizationApproved !== true : false);
+
+  if (hasExplicitRejectedStatus) {
+    return { status: 'Rejected' };
+  }
+
+  if (userIsExplicitlyMonetized && (hasExplicitApprovedStatus || hasGenericActiveStatus || !rawStatus)) {
+    return { status: 'Approved' };
+  }
+
+  if (hasExplicitApprovedStatus && !userIsExplicitlyNotMonetized) {
+    return { status: 'Approved' };
+  }
+
+  // Never auto-approve a generic "Active" / "Enabled" status unless user is actually monetized
+  if (hasGenericActiveStatus && !userIsExplicitlyMonetized) {
+    if (
+      req.applied === true ||
+      req.monetizationApplied === true ||
+      req.monetizationRequested === true ||
+      matchedUser?.monetizationApplied === true ||
+      matchedUser?.monetizationRequested === true
+    ) {
+      return { status: 'Pending' };
+    }
+    return null;
+  }
+
+  if (explicitlyNotApplied) {
+    return null;
+  }
+
+  if (hasExplicitPendingStatus || req.applied === true || req.monetizationApplied === true || req.monetizationRequested === true) {
+    return { status: 'Pending' };
+  }
+
+  // If status was mistakenly set to "Approved" while user doc is explicitly not monetized,
+  // only show as Pending if they actually applied; otherwise hide un-applied signup accounts.
+  if (hasExplicitApprovedStatus && userIsExplicitlyNotMonetized) {
+    if (
+      req.applied === true ||
+      req.monetizationApplied === true ||
+      req.monetizationRequested === true ||
+      matchedUser?.monetizationApplied === true ||
+      matchedUser?.monetizationRequested === true
+    ) {
+      return { status: 'Pending' };
+    }
+    return null;
+  }
+
+  // Empty status field on /monetization_requests: only treat as Pending if there is real application metadata
+  if (!rawStatus) {
+    const hasAppSignal = Boolean(
+      req.appliedAt ||
+      req.requestedAt ||
+      req.submittedAt ||
+      req.upiId ||
+      req.upi ||
+      req.bankAccount ||
+      req.accountNumber ||
+      req.payoutDetails ||
+      req.paymentDetails ||
+      matchedUser?.monetizationApplied === true ||
+      matchedUser?.monetizationRequested === true
+    );
+    return hasAppSignal ? { status: 'Pending' } : null;
   }
 
   return null;

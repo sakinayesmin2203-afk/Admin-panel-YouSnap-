@@ -37,6 +37,7 @@ import {
   isMediaRestricted,
   isRecordDeleted,
   normalizeMediaDoc,
+  normalizeMonetizationRequestRecord,
   normalizeUserDoc,
 } from '../lib/firestoreAdapters';
 
@@ -130,20 +131,25 @@ export default function FirestoreDashboard({ onNavigate }: { onNavigate?: (view:
   const usersMap = useMemo(() => buildUsersLookupMap(usersList), [usersList]);
 
   const effectiveMonetizationCount = useMemo(() => {
-    const reqUserIds = new Set<string>(
-      monetizationReqs
-        .flatMap((r: any) => [r.userId, r.uid, r.creatorId, r.applicantId].filter(Boolean).map(String))
-    );
-    const pendingInCollection = monetizationReqs.filter((r: any) => {
-      const s = String(r.status || 'Pending').trim().toLowerCase();
-      return s !== 'approved' && s !== 'active' && s !== 'monetized' && s !== 'rejected' && s !== 'revoked' && s !== 'declined';
-    }).length;
+    const validReqs: any[] = [];
+    const reqUserIds = new Set<string>();
+    monetizationReqs.forEach((r: any) => {
+      const uid = String(r.userId || r.uid || r.creatorId || r.applicantId || '');
+      const matched = uid ? usersMap[uid] : undefined;
+      if (usersList.length > 0 && uid && !matched) return;
+      const normalized = normalizeMonetizationRequestRecord(r, matched);
+      if (!normalized) return;
+      if (uid) reqUserIds.add(uid);
+      if (normalized.status === 'Pending') {
+        validReqs.push(r);
+      }
+    });
     const pendingInUsers = usersList.filter((u) => {
       if (reqUserIds.has(u.docId) || (u.uid && reqUserIds.has(String(u.uid)))) return false;
       return getUserMonetizationApplicationStatus(u) === 'Pending';
     }).length;
-    return pendingInCollection + pendingInUsers;
-  }, [monetizationReqs, usersList]);
+    return validReqs.length + pendingInUsers;
+  }, [monetizationReqs, usersList, usersMap]);
 
   // Merge all uploaded posts, reels, stories, videos, and live_uploads, enriched with uploader profile & deduplicated
   const allUploads = useMemo(() => {

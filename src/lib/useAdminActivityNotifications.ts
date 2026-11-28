@@ -23,6 +23,7 @@ import {
   isRecordDeleted,
   normalizeAppReport,
   normalizeMediaDoc,
+  normalizeMonetizationRequestRecord,
   normalizeUserDoc,
   toMillis,
 } from './firestoreAdapters';
@@ -256,16 +257,15 @@ export function useAdminActivityNotifications(enabled: boolean) {
     const seenMonetizationUsers = new Set<string>();
     monetizationReqs.forEach((req) => {
       const uid = String(req.userId || req.uid || req.creatorId || req.applicantId || '');
+      const owner = uid ? usersMap[uid] : undefined;
+      if (usersList.length > 0 && uid && !owner) return;
+      const normalized = normalizeMonetizationRequestRecord(req, owner);
+      if (!normalized) return;
       if (uid) seenMonetizationUsers.add(uid);
-      const rawStatus = String(req.status || 'Pending').trim().toLowerCase();
-      if (rawStatus === 'approved' || rawStatus === 'active' || rawStatus === 'rejected' || rawStatus === 'revoked') {
-        return;
-      }
+      if (normalized.status !== 'Pending') return;
 
       const id = `live_monetization:req:${req.id}`;
       if (dismissedIds.has(id)) return;
-      const owner = uid ? usersMap[uid] : undefined;
-      if (usersList.length > 0 && uid && !owner) return;
       const creatorName = owner?.displayName || owner?.username || uid || 'Creator';
       const followers = Number(req.followersCount ?? owner?.followersCount ?? 0).toLocaleString();
       const views = Number(req.totalViews ?? owner?.videoViewsCount ?? 0).toLocaleString();
