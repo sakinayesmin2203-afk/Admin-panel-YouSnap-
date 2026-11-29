@@ -57,9 +57,63 @@ export function isVideoUrl(url: string): boolean {
 export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | { id: string; data: () => DocumentData }) {
   const data = typeof docSnap.data === 'function' ? docSnap.data() : {};
   const docId = docSnap.id;
-  const displayName = data.name || data.displayName || data.fullName || 'Unnamed User';
-  const username = data.username || displayName.toLowerCase().replace(/\s+/g, '_');
-  const photoURL = sanitizeHttpsUrl(data.profilePic || data.photoURL || data.avatar || data.avatarUrl || '');
+  const providerEmail = Array.isArray(data.providerData)
+    ? data.providerData.find((p: any) => typeof p?.email === 'string' && p.email.trim())?.email
+    : '';
+  const providerPhoto = Array.isArray(data.providerData)
+    ? data.providerData.find((p: any) => typeof p?.photoURL === 'string' && p.photoURL.trim())?.photoURL
+    : '';
+  const providerName = Array.isArray(data.providerData)
+    ? data.providerData.find((p: any) => typeof p?.displayName === 'string' && p.displayName.trim())?.displayName
+    : '';
+
+  const email = String(
+    data.email ||
+    data.userEmail ||
+    data.user_email ||
+    data.gmail ||
+    data.googleEmail ||
+    data.google_email ||
+    data.emailAddress ||
+    data.email_address ||
+    data.authEmail ||
+    data.contactEmail ||
+    data.mail ||
+    providerEmail ||
+    ''
+  ).trim();
+
+  const displayName = String(
+    data.name ||
+    data.displayName ||
+    data.fullName ||
+    data.full_name ||
+    data.userName ||
+    data.googleName ||
+    providerName ||
+    (email ? email.split('@')[0] : '') ||
+    'Unnamed User'
+  ).trim();
+
+  const username = String(
+    data.username ||
+    data.userHandle ||
+    data.handle ||
+    displayName.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') ||
+    'user'
+  );
+
+  const photoURL = sanitizeHttpsUrl(
+    data.profilePic ||
+    data.photoURL ||
+    data.photoUrl ||
+    data.avatar ||
+    data.avatarUrl ||
+    data.picture ||
+    data.googlePhotoUrl ||
+    providerPhoto ||
+    ''
+  );
   const followers = Number(data.followersCount ?? data.followers ?? 0);
   const following = Number(data.followingCount ?? data.following ?? 0);
   const postCount = Number(data.postCount ?? data.uploads ?? data.totalVideos ?? 0);
@@ -110,7 +164,18 @@ export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | 
       ? 'Banned'
       : data.isSuspended === true || rawStatusLower === 'suspended' || data.isRestricted === true
       ? 'Suspended'
+      : !rawStatusLower || rawStatusLower === 'active' || rawStatusLower === 'online' || rawStatusLower === 'offline' || rawStatusLower === 'verified'
+      ? 'Active'
       : data.status || data.accountStatus || 'Active';
+
+  const createdAtMs =
+    toMillis(data.lastLoginAt) ||
+    toMillis(data.lastSeenAt) ||
+    toMillis(data.updatedAt) ||
+    toMillis(data.createdAt) ||
+    toMillis(data.created_at) ||
+    toMillis(data.joinedAt) ||
+    0;
 
   return {
     ...data,
@@ -122,7 +187,7 @@ export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | 
     displayName,
     name: displayName,
     username,
-    email: data.email || '',
+    email,
     photoURL,
     avatar: photoURL,
     status: normalizedUserStatus,
@@ -138,6 +203,7 @@ export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | 
     monetization: monetizationStatus,
     totalEarnings: data.totalEarnings || data.earnings || '₹0',
     suspendReason: data.suspendReason || data.suspensionReason || data.banReason || data.restrictionReason || '',
+    createdAtMs,
     isDeleted: isUserDeleted(data),
   };
 }
@@ -615,7 +681,43 @@ export function isRecordDeleted(data: any): boolean {
 }
 
 export function isUserDeleted(data: any): boolean {
-  return isRecordDeleted(data);
+  if (!data || typeof data !== 'object') return false;
+  const st = String(data.status || data.accountStatus || data.state || '')
+    .trim()
+    .toLowerCase();
+
+  return Boolean(
+    data.isDeleted === true ||
+    data.is_deleted === true ||
+    data.deleted === true ||
+    data.softDeleted === true ||
+    data.soft_deleted === true ||
+    data.deletedByUser === true ||
+    data.userDeleted === true ||
+    data.isRemoved === true ||
+    data.is_removed === true ||
+    data.removed === true ||
+    data.removedByUser === true ||
+    data.isArchived === true ||
+    data.is_archived === true ||
+    data.archived === true ||
+    data.isTrashed === true ||
+    data.trashed === true ||
+    isTruthyTimestampOrFlag(data.deletedAt) ||
+    isTruthyTimestampOrFlag(data.deleted_at) ||
+    isTruthyTimestampOrFlag(data.deletedBy) ||
+    isTruthyTimestampOrFlag(data.deleted_by) ||
+    isTruthyTimestampOrFlag(data.removedAt) ||
+    isTruthyTimestampOrFlag(data.removed_at) ||
+    isTruthyTimestampOrFlag(data.removedBy) ||
+    isTruthyTimestampOrFlag(data.removed_by) ||
+    st === 'deleted' ||
+    st === 'deleted_by_user' ||
+    st === 'user_deleted' ||
+    st === 'removed' ||
+    st === 'trashed' ||
+    st === 'purged'
+  );
 }
 
 export function isMediaDeleted(data: any): boolean {

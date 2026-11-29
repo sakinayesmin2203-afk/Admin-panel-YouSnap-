@@ -192,7 +192,8 @@ export const UsersPage = () => {
       (snapshot) => {
         const data = snapshot.docs
           .map(docSnap => normalizeUserDoc(docSnap))
-          .filter(u => !u.isDeleted);
+          .filter(u => !u.isDeleted)
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
         setUsers(data);
         setLoading(false);
         setError(null);
