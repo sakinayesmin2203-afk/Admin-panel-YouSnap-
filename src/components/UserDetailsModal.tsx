@@ -30,7 +30,8 @@ import {
   Trash2,
   Eye,
   ThumbsUp,
-  Image as ImageIcon
+  Image as ImageIcon,
+  MessageSquare
 } from 'lucide-react';
 
 import {
@@ -73,6 +74,11 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
 
   const [showDeleteUserModal, setShowDeleteUserModal] = useState(false);
   const [deleteUserMediaAlso, setDeleteUserMediaAlso] = useState(true);
+
+  const [showMessageModal, setShowMessageModal] = useState(false);
+  const [messageTitle, setMessageTitle] = useState('');
+  const [messageBody, setMessageBody] = useState('');
+  const [isSendingMessage, setIsSendingMessage] = useState(false);
 
   const userDocId = user?.docId || user?.id;
 
@@ -328,6 +334,78 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
     } catch (err: any) {
       handleFirestoreError(err, OperationType.UPDATE, `${col}/${docId}`);
       showToast('Failed to restrict media — check Firestore Rules.');
+    }
+  };
+
+  const handleOpenMessageModal = () => {
+    setMessageTitle('');
+    setMessageBody('');
+    setShowMessageModal(true);
+  };
+
+  const handleSendIndividualMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = messageTitle.trim();
+    const cleanBody = messageBody.trim();
+    if (!cleanTitle || !cleanBody) return;
+
+    setIsSendingMessage(true);
+    try {
+      const targetUserId = String(currentUserData.uid || userDocId);
+      const payload = {
+        recipientId: targetUserId,
+        userId: targetUserId,
+        userDocId,
+        title: cleanTitle,
+        message: cleanBody,
+        type: 'admin_message',
+        isBroadcast: false,
+        isRead: false,
+        read: false,
+        createdAt: serverTimestamp(),
+      };
+
+      await addDoc(collection(db, 'notifications'), payload);
+
+      // Best-effort mirror to users/{userId}/notifications subcollection if allowed by rules
+      try {
+        await addDoc(collection(db, 'users', String(userDocId), 'notifications'), payload);
+      } catch {
+        // ignore if subcollection rule is not enabled
+      }
+
+      // Local simulator sync
+      try {
+        const notifsKey = 'yousnap_user_app_notifications';
+        const existing = JSON.parse(localStorage.getItem(notifsKey) || '[]');
+        const newNotif = {
+          id: `NTF-MSG-${Date.now()}`,
+          userId: targetUserId,
+          recipientId: targetUserId,
+          username: currentUserData.username || currentUserData.displayName,
+          title: cleanTitle,
+          message: cleanBody,
+          type: 'admin_message',
+          isRead: false,
+          createdAt: new Date().toISOString(),
+          timestamp: 'Just now',
+          category: 'Message',
+        };
+        localStorage.setItem(notifsKey, JSON.stringify([newNotif, ...existing]));
+        window.dispatchEvent(new Event('yousnap_user_notification_sent'));
+      } catch {
+        // ignore localStorage errors
+      }
+
+      setShowMessageModal(false);
+      setMessageTitle('');
+      setMessageBody('');
+      showToast('Message sent to user');
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.CREATE, 'notifications');
+      showToast('Failed to send message — check Firestore Rules for /notifications.');
+    } finally {
+      setIsSendingMessage(false);
     }
   };
 
@@ -687,6 +765,15 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
               </button>
 
               <button
+                type="button"
+                onClick={handleOpenMessageModal}
+                className="px-5 py-3 bg-slate-900 hover:bg-slate-800 text-white font-extrabold rounded-xl text-xs transition shadow-sm active:scale-95 flex items-center gap-2"
+              >
+                <MessageSquare size={16} />
+                <span>Send Message</span>
+              </button>
+
+              <button
                 onClick={onClose}
                 className="px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition ml-auto"
               >
@@ -904,6 +991,85 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
                 <span>Delete User</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Individual Send Message Modal */}
+      {showMessageModal && (
+        <div className="fixed inset-0 z-[135] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in duration-150 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center border border-emerald-100">
+                  <MessageSquare size={20} />
+                </div>
+                <div>
+                  <h3 className="font-black text-slate-900 text-sm">Send Message to User</h3>
+                  <p className="text-[11px] text-slate-500">
+                    To: {currentUserData.displayName} (@{currentUserData.username || 'user'}) • UID: {currentUserData.uid || userDocId}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowMessageModal(false)}
+                disabled={isSendingMessage}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendIndividualMessage} className="space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={messageTitle}
+                  onChange={(e) => setMessageTitle(e.target.value)}
+                  placeholder="Enter notification title..."
+                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500 placeholder-slate-400 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Message
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={messageBody}
+                  onChange={(e) => setMessageBody(e.target.value)}
+                  placeholder="Write the message that will appear in the user's YouSnap App Notification Icon..."
+                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500 placeholder-slate-400 leading-relaxed"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMessageModal(false)}
+                  disabled={isSendingMessage}
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSendingMessage || !messageTitle.trim() || !messageBody.trim()}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold rounded-xl transition shadow-sm flex items-center gap-1.5"
+                >
+                  {isSendingMessage ? <RefreshCw className="animate-spin" size={14} /> : <Send size={14} />}
+                  <span>{isSendingMessage ? 'Sending...' : 'Send'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

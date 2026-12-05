@@ -5,9 +5,9 @@ import {
   onSnapshot,
   query,
   doc,
-  deleteDoc,
   updateDoc,
   serverTimestamp,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   Users,
@@ -22,6 +22,9 @@ import {
   Flame,
   DollarSign,
   Image as ImageIcon,
+  Megaphone,
+  Send,
+  X,
 } from 'lucide-react';
 import AnalyticsChart from './AnalyticsChart';
 import VideoPreviewModal from './VideoPreviewModal';
@@ -61,6 +64,12 @@ export default function FirestoreDashboard({ onNavigate }: { onNavigate?: (view:
   const [warningReason, setWarningReason] = useState('');
   const [deleteModalItem, setDeleteModalItem] = useState<any | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Broadcast Message Modal
+  const [showBroadcastModal, setShowBroadcastModal] = useState(false);
+  const [broadcastTitle, setBroadcastTitle] = useState('');
+  const [broadcastMessage, setBroadcastMessage] = useState('');
+  const [broadcastSending, setBroadcastSending] = useState(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -249,8 +258,143 @@ export default function FirestoreDashboard({ onNavigate }: { onNavigate?: (view:
     }
   };
 
+  // Action: Broadcast Message to all active users via Firestore batch write
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = broadcastTitle.trim();
+    const cleanMessage = broadcastMessage.trim();
+    if (!cleanTitle || !cleanMessage) return;
+
+    // Deduplicate target users by canonical docId / uid
+    const uniqueUsersMap = new Map<string, { uid: string; docId: string; username?: string }>();
+    usersList.forEach((u) => {
+      const uid = String(u?.uid || u?.docId || u?.id || '').trim();
+      const docId = String(u?.docId || u?.id || uid).trim();
+      if (!uid || !docId) return;
+      if (!uniqueUsersMap.has(uid)) {
+        uniqueUsersMap.set(uid, { uid, docId, username: u.username || u.displayName });
+      }
+    });
+
+    const targets = Array.from(uniqueUsersMap.values());
+    if (targets.length === 0) {
+      showToast('Failed to broadcast: no active users found in Firestore /users.');
+      return;
+    }
+
+    setBroadcastSending(true);
+    try {
+      const BATCH_LIMIT = 450;
+      const notificationsCol = collection(db, 'notifications');
+
+      for (let i = 0; i < targets.length; i += BATCH_LIMIT) {
+        const chunk = targets.slice(i, i + BATCH_LIMIT);
+        const batch = writeBatch(db);
+        chunk.forEach((target) => {
+          const notifRef = doc(notificationsCol);
+          batch.set(notifRef, {
+            userId: target.uid,
+            recipientId: target.uid,
+            userDocId: target.docId,
+            title: cleanTitle,
+            message: cleanMessage,
+            type: 'broadcast',
+            isBroadcast: true,
+            isRead: false,
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      }
+
+      // Best-effort mirror to users/{uid}/notifications subcollection if rules allow
+      try {
+        for (let i = 0; i < targets.length; i += BATCH_LIMIT) {
+          const chunk = targets.slice(i, i + BATCH_LIMIT);
+          const subBatch = writeBatch(db);
+          chunk.forEach((target) => {
+            const subNotifRef = doc(collection(db, 'users', target.docId, 'notifications'));
+            subBatch.set(subNotifRef, {
+              userId: target.uid,
+              recipientId: target.uid,
+              userDocId: target.docId,
+              title: cleanTitle,
+              message: cleanMessage,
+              type: 'broadcast',
+              isBroadcast: true,
+              isRead: false,
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          });
+          await subBatch.commit();
+        }
+      } catch {
+        // ignore if users/{uid}/notifications subcollection rule is not enabled
+      }
+
+      // Local simulator sync
+      try {
+        const notifsKey = 'yousnap_user_app_notifications';
+        const existing = JSON.parse(localStorage.getItem(notifsKey) || '[]');
+        const nowIso = new Date().toISOString();
+        const localEntries = targets.map((target, idx) => ({
+          id: `NTF-BRC-${Date.now()}-${idx}`,
+          userId: target.uid,
+          recipientId: target.uid,
+          username: target.username || target.uid,
+          title: cleanTitle,
+          message: cleanMessage,
+          type: 'broadcast',
+          isBroadcast: true,
+          isRead: false,
+          createdAt: nowIso,
+          timestamp: 'Just now',
+          category: 'Broadcast',
+        }));
+        localStorage.setItem(notifsKey, JSON.stringify([...localEntries, ...existing].slice(0, 200)));
+        window.dispatchEvent(new Event('yousnap_user_notification_sent'));
+      } catch {
+        // ignore localStorage errors
+      }
+
+      setShowBroadcastModal(false);
+      setBroadcastTitle('');
+      setBroadcastMessage('');
+      showToast('Broadcast sent to all users');
+    } catch (err: any) {
+      handleFirestoreError(err, OperationType.CREATE, 'notifications');
+      showToast('Failed to send broadcast — check Firestore Rules for /notifications.');
+    } finally {
+      setBroadcastSending(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Dashboard Top Action Bar with Broadcast Message */}
+      <div className="bg-white px-5 py-4 rounded-3xl border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-lg font-black text-slate-900 tracking-tight">Admin Dashboard Overview</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Real-time YouSnap platform metrics, live uploads stream, and global user announcements
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setBroadcastTitle('');
+            setBroadcastMessage('');
+            setShowBroadcastModal(true);
+          }}
+          className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl text-xs font-extrabold transition shadow-sm active:scale-95 flex items-center gap-2 shrink-0"
+        >
+          <Megaphone size={15} className="text-emerald-400" />
+          <span>Broadcast Message</span>
+        </button>
+      </div>
+
       {/* Real-time Top Stats Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-6">
         <div
@@ -520,6 +664,94 @@ export default function FirestoreDashboard({ onNavigate }: { onNavigate?: (view:
                 Delete from Firestore
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Broadcast Message Modal (Send to All Users) */}
+      {showBroadcastModal && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in duration-150 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center border border-emerald-100">
+                  <Megaphone size={20} />
+                </div>
+                <div>
+                  <h3 className="font-black text-slate-900 text-sm">Broadcast Message</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Send an announcement to all YouSnap users
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBroadcastModal(false)}
+                disabled={broadcastSending}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 flex items-start gap-2.5">
+              <Users size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Notice: Sending to All Users ({usersList.length})</p>
+                <p className="text-[11px] text-emerald-700 mt-0.5">
+                  This message will be delivered to every active user account ({usersList.length} users) and appear in their YouSnap App Notification Icon.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSendBroadcast} className="space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={broadcastTitle}
+                  onChange={(e) => setBroadcastTitle(e.target.value)}
+                  placeholder="Enter broadcast title (e.g. App Maintenance, New Feature Update)..."
+                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500 placeholder-slate-400 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Message
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={broadcastMessage}
+                  onChange={(e) => setBroadcastMessage(e.target.value)}
+                  placeholder="Write the broadcast announcement for all YouSnap users..."
+                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 outline-none focus:ring-2 focus:ring-emerald-500 placeholder-slate-400 leading-relaxed"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBroadcastModal(false)}
+                  disabled={broadcastSending}
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={broadcastSending || usersList.length === 0 || !broadcastTitle.trim() || !broadcastMessage.trim()}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold rounded-xl transition shadow-sm flex items-center gap-1.5"
+                >
+                  {broadcastSending ? <RefreshCw className="animate-spin" size={14} /> : <Send size={14} />}
+                  <span>{broadcastSending ? 'Sending to All Users...' : 'Send to All Users'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
