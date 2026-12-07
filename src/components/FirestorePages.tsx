@@ -59,6 +59,7 @@ import {
   normalizeMediaDoc,
   normalizeMonetizationRequestRecord,
   normalizeUserDoc,
+  toSafeText,
 } from '../lib/firestoreAdapters';
 
 // ==========================================
@@ -165,7 +166,15 @@ export const FirebaseStatusBar = () => {
 // ==========================================
 // 1. USERS PAGE COMPONENT (/admin/users)
 // ==========================================
-export const UsersPage = () => {
+interface UsersPageProps {
+  initialSelectedUser?: any | null;
+  onClearInitialSelectedUser?: () => void;
+}
+
+export const UsersPage = ({
+  initialSelectedUser = null,
+  onClearInitialSelectedUser,
+}: UsersPageProps = {}) => {
   const [users, setUsers] = useState<any[]>([]);
   const [mediaByCol, setMediaByCol] = useState<Record<string, any[]>>({});
   const [mediaLoaded, setMediaLoaded] = useState(false);
@@ -234,16 +243,74 @@ export const UsersPage = () => {
     return deduplicateMediaItems(merged);
   }, [mediaByCol]);
 
-  // Auto-close UserDetailsModal if the user was deleted from Firestore/App
+  const findMatchingLiveUser = React.useCallback((candidate: any, liveUsers: any[]) => {
+    if (!candidate || !liveUsers.length) return null;
+    const candidateKeys = [
+      toSafeText(candidate.docId, '').trim(),
+      toSafeText(candidate.id, '').trim(),
+      toSafeText(candidate.uid, '').trim(),
+      toSafeText(candidate.appNumericId, '').trim(),
+    ].filter(Boolean);
+    const candidateEmail = toSafeText(candidate.email, '').trim().toLowerCase();
+
+    return (
+      liveUsers.find((u) => {
+        const uKeys = [u.docId, u.id, u.uid, u.appNumericId]
+          .filter(Boolean)
+          .map((k) => String(k).trim());
+        if (candidateKeys.some((ck) => uKeys.includes(ck))) return true;
+        if (candidateEmail && u.email && String(u.email).trim().toLowerCase() === candidateEmail) {
+          return true;
+        }
+        return false;
+      }) || null
+    );
+  }, []);
+
+  // Open target user profile automatically when navigated from Monetization screen
+  useEffect(() => {
+    if (!initialSelectedUser) return;
+    const matched = findMatchingLiveUser(initialSelectedUser, users);
+    if (matched) {
+      setSelectedUser(matched);
+    } else {
+      const safeId = toSafeText(
+        initialSelectedUser.docId || initialSelectedUser.id || initialSelectedUser.uid,
+        ''
+      ).trim();
+      setSelectedUser({
+        ...initialSelectedUser,
+        id: safeId,
+        docId: safeId,
+        uid: toSafeText(initialSelectedUser.uid, safeId) || safeId,
+        displayName: toSafeText(initialSelectedUser.displayName || initialSelectedUser.name, 'User'),
+        username: toSafeText(initialSelectedUser.username, 'user'),
+        email: toSafeText(initialSelectedUser.email, ''),
+        bio: toSafeText(initialSelectedUser.bio, ''),
+        status: toSafeText(initialSelectedUser.status, 'Active') || 'Active',
+        _fromFallback: true,
+      });
+    }
+    onClearInitialSelectedUser?.();
+  }, [initialSelectedUser, users, findMatchingLiveUser, onClearInitialSelectedUser]);
+
+  // Upgrade fallback user to live Firestore doc when loaded, or auto-close deleted live user
   useEffect(() => {
     if (!selectedUser) return;
-    const stillExists = users.some(
-      (u) => u.docId === selectedUser.docId || u.id === selectedUser.id
-    );
-    if (!stillExists && !loading) {
+    if (loading || users.length === 0) return;
+
+    const matched = findMatchingLiveUser(selectedUser, users);
+    if (matched) {
+      if (selectedUser._fromFallback) {
+        setSelectedUser(matched);
+      }
+      return;
+    }
+
+    if (!selectedUser._fromFallback) {
       setSelectedUser(null);
     }
-  }, [users, selectedUser, loading]);
+  }, [users, selectedUser, loading, findMatchingLiveUser]);
 
   const filteredUsers = users.filter(u => {
     const q = searchQuery.toLowerCase();
@@ -1157,7 +1224,11 @@ const extractCreatorPayoutDetails = (u: any) => {
   return { upiId, accountHolderName, bankAccount, ifscCode, bankName, hasDetails };
 };
 
-export const MonetizationPage = () => {
+interface MonetizationPageProps {
+  onOpenUserProfile?: (user: any) => void;
+}
+
+export const MonetizationPage = ({ onOpenUserProfile }: MonetizationPageProps = {}) => {
   const [requests, setRequests] = useState<any[]>([]);
   const [usersMap, setUsersMap] = useState<Record<string, any>>({});
   const [usersLoaded, setUsersLoaded] = useState(false);
@@ -1874,15 +1945,37 @@ export const MonetizationPage = () => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredRequests.map(req => {
-                  const u = usersMap[req.userId] || {
-                    docId: req.userId,
-                    id: req.userId,
-                    displayName: 'Creator User',
-                    username: 'creator_user',
-                    avatar: ''
+                  const rawReqUserId = toSafeText(req.userId || req.uid, '').trim();
+                  const matchedFromMap =
+                    (rawReqUserId && usersMap[rawReqUserId]) ||
+                    Object.values(usersMap).find(
+                      (cand: any) =>
+                        cand &&
+                        rawReqUserId &&
+                        (String(cand.docId || '') === rawReqUserId ||
+                          String(cand.uid || '') === rawReqUserId ||
+                          String(cand.id || '') === rawReqUserId)
+                    );
+                  const u = matchedFromMap || {
+                    docId: rawReqUserId,
+                    id: rawReqUserId,
+                    uid: rawReqUserId,
+                    displayName: toSafeText(req.displayName || req.name || req.creatorName, 'Creator User'),
+                    name: toSafeText(req.displayName || req.name || req.creatorName, 'Creator User'),
+                    username: toSafeText(req.username, 'creator_user'),
+                    email: toSafeText(req.email, ''),
+                    avatar: '',
+                    photoURL: '',
+                    followersCount: Number(req.followersCount) || 0,
+                    status: 'Active',
+                    monetizationStatus: toSafeText(req.status, 'Pending'),
+                    _fromFallback: true,
                   };
-                  const canonicalId = u.docId || revenueSummary.aliasToCanonical[req.userId] || req.userId;
-                  const metrics = revenueSummary.perCreator[canonicalId];
+                  const safeDisplayName = toSafeText(u.displayName || u.name, 'Creator') || 'Creator';
+                  const safeUsername = toSafeText(u.username, 'user') || 'user';
+                  const safeAvatarUrl = toSafeText(u.avatar || u.photoURL, '').trim();
+                  const canonicalId = u.docId || (rawReqUserId && revenueSummary.aliasToCanonical[rawReqUserId]) || rawReqUserId;
+                  const metrics = canonicalId ? revenueSummary.perCreator[canonicalId] : undefined;
                   const isApprovedCreator = req.status === 'Approved' || Boolean(metrics?.isApproved);
                   const payoutInfo = extractCreatorPayoutDetails(u);
 
@@ -1895,28 +1988,38 @@ export const MonetizationPage = () => {
                     <tr key={req.id} className="hover:bg-slate-50/70 transition align-top">
                       <td className="py-4 px-5">
                         <div 
-                          onClick={() => setSelectedUserForModal(u)}
+                          onClick={() => {
+                            if (onOpenUserProfile) {
+                              onOpenUserProfile(u);
+                            } else {
+                              setSelectedUserForModal(u);
+                            }
+                          }}
+                          title="Open profile in Users screen"
                           className="flex items-center gap-3 cursor-pointer group"
                         >
-                          {u.avatar || u.photoURL ? (
+                          {safeAvatarUrl ? (
                             <img 
-                              src={u.avatar || u.photoURL} 
-                              alt={u.displayName || u.name} 
+                              src={safeAvatarUrl} 
+                              alt={safeDisplayName} 
                               className="w-10 h-10 rounded-xl object-cover border border-slate-200 group-hover:border-emerald-500 transition shadow-2xs shrink-0" 
                             />
                           ) : (
                             <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 font-black text-sm flex items-center justify-center border border-emerald-200 shrink-0">
-                              {(u.displayName || u.name || 'C').charAt(0).toUpperCase()}
+                              {safeDisplayName.charAt(0).toUpperCase()}
                             </div>
                           )}
                           <div>
-                            <p className="font-bold text-slate-900 group-hover:text-emerald-600 transition text-xs">
-                              {u.displayName || u.name || 'Creator'}
+                            <p className="font-bold text-slate-900 group-hover:text-emerald-600 transition text-xs flex items-center gap-1">
+                              <span>{safeDisplayName}</span>
+                              <ArrowUpRight size={12} className="opacity-0 group-hover:opacity-100 transition text-emerald-600 shrink-0" />
                             </p>
                             <p className="text-[11px] text-slate-500">
-                              @{u.username || 'user'} • {(parseInt(req.followersCount ?? u.followersCount ?? 0) || 0).toLocaleString()} followers
+                              @{safeUsername} • {(parseInt(String(req.followersCount ?? u.followersCount ?? 0)) || 0).toLocaleString()} followers
                             </p>
-                            <p className="text-[10px] font-mono text-slate-400">{req.userId}</p>
+                            {rawReqUserId && (
+                              <p className="text-[10px] font-mono text-slate-400">{rawReqUserId}</p>
+                            )}
                           </div>
                         </div>
                       </td>

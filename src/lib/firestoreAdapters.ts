@@ -26,7 +26,11 @@ export const MEDIA_COLLECTIONS: MediaSourceCollection[] = [
 
 export function toMillis(val: any): number {
   if (!val) return 0;
-  if (typeof val === 'number') return val;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (val instanceof Date) {
+    const ms = val.getTime();
+    return Number.isNaN(ms) ? 0 : ms;
+  }
   if (typeof val === 'string') {
     const parsed = Date.parse(val);
     return Number.isNaN(parsed) ? 0 : parsed;
@@ -34,7 +38,40 @@ export function toMillis(val: any): number {
   if (typeof val?.toMillis === 'function') return val.toMillis();
   if (typeof val?.toDate === 'function') return val.toDate().getTime();
   if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val?._seconds === 'number') return val._seconds * 1000;
   return 0;
+}
+
+export function formatSafeDateLabel(val: any): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  const ms = toMillis(val);
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return '';
+  }
+}
+
+export function toSafeText(val: any, fallback = ''): string {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  const dateLabel = formatSafeDateLabel(val);
+  if (dateLabel) return dateLabel;
+  if (typeof val === 'object') {
+    if (typeof val.text === 'string') return val.text;
+    if (typeof val.label === 'string') return val.label;
+    if (typeof val.name === 'string') return val.name;
+    if (typeof val.value === 'string' || typeof val.value === 'number') return String(val.value);
+    if (typeof val.amount === 'number' || typeof val.amount === 'string') return String(val.amount);
+  }
+  return fallback;
 }
 
 export function formatTimeLabel(val: any): string {
@@ -158,7 +195,7 @@ export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | 
     ? 'Approved'
     : 'Not Applied';
 
-  const rawStatusLower = String(data.status || data.accountStatus || '').trim().toLowerCase();
+  const rawStatusLower = toSafeText(data.status || data.accountStatus, '').trim().toLowerCase();
   const normalizedUserStatus =
     data.isBanned === true || rawStatusLower === 'banned'
       ? 'Banned'
@@ -166,7 +203,7 @@ export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | 
       ? 'Suspended'
       : !rawStatusLower || rawStatusLower === 'active' || rawStatusLower === 'online' || rawStatusLower === 'offline' || rawStatusLower === 'verified'
       ? 'Active'
-      : data.status || data.accountStatus || 'Active';
+      : toSafeText(data.status || data.accountStatus, 'Active') || 'Active';
 
   const createdAtMs =
     toMillis(data.lastLoginAt) ||
@@ -177,12 +214,32 @@ export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | 
     toMillis(data.joinedAt) ||
     0;
 
+  const safeJoinedDate =
+    formatSafeDateLabel(data.joinedDate) ||
+    formatSafeDateLabel(data.joinedAt) ||
+    formatSafeDateLabel(data.createdAt) ||
+    formatSafeDateLabel(data.created_at);
+
+  const safeTotalEarnings =
+    typeof data.totalEarnings === 'number'
+      ? `₹${data.totalEarnings}`
+      : typeof data.earnings === 'number'
+      ? `₹${data.earnings}`
+      : toSafeText(data.totalEarnings || data.earnings, '₹0') || '₹0';
+
+  const safeBio = toSafeText(data.bio, '');
+  const safeSuspendReason = toSafeText(
+    data.suspendReason || data.suspensionReason || data.banReason || data.restrictionReason,
+    ''
+  );
+  const safeBanReason = toSafeText(data.banReason, '');
+
   return {
     ...data,
     // Always preserve the Firestore document ID (avoid being overwritten by numeric `data.id`)
-    id: docId,
-    docId,
-    uid: data.uid || docId,
+    id: String(docId),
+    docId: String(docId),
+    uid: toSafeText(data.uid, String(docId)) || String(docId),
     appNumericId: data.id !== undefined && data.id !== docId ? String(data.id) : undefined,
     displayName,
     name: displayName,
@@ -190,19 +247,22 @@ export function normalizeUserDoc(docSnap: QueryDocumentSnapshot<DocumentData> | 
     email,
     photoURL,
     avatar: photoURL,
+    bio: safeBio,
+    joinedDate: safeJoinedDate,
     status: normalizedUserStatus,
-    followers,
-    followersCount: followers,
-    followingCount: following,
-    postCount,
-    photoUploadsCount,
-    storiesUploadedCount,
-    videoViewsCount,
-    uploads: postCount,
+    followers: Number.isFinite(followers) ? followers : 0,
+    followersCount: Number.isFinite(followers) ? followers : 0,
+    followingCount: Number.isFinite(following) ? following : 0,
+    postCount: Number.isFinite(postCount) ? postCount : 0,
+    photoUploadsCount: Number.isFinite(photoUploadsCount) ? photoUploadsCount : 0,
+    storiesUploadedCount: Number.isFinite(storiesUploadedCount) ? storiesUploadedCount : 0,
+    videoViewsCount: Number.isFinite(videoViewsCount) ? videoViewsCount : 0,
+    uploads: Number.isFinite(postCount) ? postCount : 0,
     monetizationStatus,
     monetization: monetizationStatus,
-    totalEarnings: data.totalEarnings || data.earnings || '₹0',
-    suspendReason: data.suspendReason || data.suspensionReason || data.banReason || data.restrictionReason || '',
+    totalEarnings: safeTotalEarnings,
+    suspendReason: safeSuspendReason,
+    banReason: safeBanReason,
     createdAtMs,
     isDeleted: isUserDeleted(data),
   };

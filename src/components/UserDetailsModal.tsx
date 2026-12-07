@@ -40,11 +40,13 @@ import {
   deduplicateMediaItems,
   deleteMediaFromFirestore,
   doesMediaBelongToUser,
+  formatSafeDateLabel,
   isMediaRestricted,
   isUserDeleted,
   normalizeMediaDoc,
   normalizeUserDoc,
   restrictMediaInFirestore,
+  toSafeText,
 } from '../lib/firestoreAdapters';
 
 interface UserDetailsModalProps {
@@ -80,20 +82,25 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
   const [messageBody, setMessageBody] = useState('');
   const [isSendingMessage, setIsSendingMessage] = useState(false);
 
-  const userDocId = user?.docId || user?.id;
+  const rawUserDocId = toSafeText(user?.docId || user?.id || user?.uid, '').trim();
+  const userDocId = rawUserDocId && !rawUserDocId.includes('/') ? rawUserDocId : '';
 
   // Live real-time listener on this user document in Firestore
   useEffect(() => {
-    if (!isOpen || !userDocId) return;
+    if (!isOpen || !user) return;
     setCurrentUserData(user);
+    if (!userDocId) return;
 
     const unsub = onSnapshot(
       doc(db, 'users', userDocId),
       (docSnap) => {
         if (docSnap.exists() && !isUserDeleted(docSnap.data())) {
           setCurrentUserData(normalizeUserDoc(docSnap));
-        } else {
+        } else if (docSnap.exists() && isUserDeleted(docSnap.data())) {
           showToast('User account deleted from Firestore.');
+          onClose();
+        } else if (!user?._fromFallback) {
+          showToast('User profile not found in Firestore.');
           onClose();
         }
       },
@@ -453,19 +460,46 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
     }
   };
 
-  const isRestricted = currentUserData.status === 'Suspended' || currentUserData.status === 'Banned';
+  const safeDisplayName = toSafeText(currentUserData.displayName || currentUserData.name, 'Unnamed User') || 'Unnamed User';
+  const safeUsername = toSafeText(
+    currentUserData.username,
+    safeDisplayName.toLowerCase().replace(/\s+/g, '_') || 'user'
+  ) || 'user';
+  const safeEmail = toSafeText(currentUserData.email, '');
+  const safeUid = toSafeText(currentUserData.uid || currentUserData.id || userDocId, 'N/A');
+  const safeBio = toSafeText(currentUserData.bio, '');
+  const safeStatus = toSafeText(currentUserData.status, 'Active') || 'Active';
+  const safePhotoUrl = toSafeText(currentUserData.photoURL || currentUserData.avatar, '');
+  const safeSuspendReason = toSafeText(
+    currentUserData.suspendReason || currentUserData.banReason,
+    'Violation of YouSnap safety, copyright, and community standards.'
+  );
+
+  const isRestricted = safeStatus === 'Suspended' || safeStatus === 'Banned';
 
   // Derived user statistics using real YouSnap app fields
   const totalVideos = !mediaLoading
     ? userMedia.length
-    : Number(currentUserData.postCount ?? currentUserData.photoUploadsCount ?? currentUserData.uploads ?? currentUserData.totalVideos ?? 0);
-  const totalEarnings = currentUserData.totalEarnings ?? currentUserData.earnings ?? '₹0';
-  const followersCount = Number(currentUserData.followersCount ?? currentUserData.followers ?? 0).toLocaleString();
-  const createdDate = currentUserData.joinedDate || (currentUserData.createdAt?.toDate ? currentUserData.createdAt.toDate().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : (currentUserData.monetizationStatus ? `Monetization: ${currentUserData.monetizationStatus}` : 'Active Member'));
+    : Number(currentUserData.postCount ?? currentUserData.photoUploadsCount ?? currentUserData.uploads ?? currentUserData.totalVideos ?? 0) || 0;
+  const totalEarnings =
+    typeof currentUserData.totalEarnings === 'number'
+      ? `₹${currentUserData.totalEarnings}`
+      : typeof currentUserData.earnings === 'number'
+      ? `₹${currentUserData.earnings}`
+      : toSafeText(currentUserData.totalEarnings ?? currentUserData.earnings, '₹0') || '₹0';
+  const followersNum = Number(currentUserData.followersCount ?? currentUserData.followers ?? 0);
+  const followersCount = (Number.isFinite(followersNum) ? followersNum : 0).toLocaleString();
+  const safeMonetizationStatus = toSafeText(currentUserData.monetizationStatus, '');
+  const createdDate =
+    formatSafeDateLabel(currentUserData.joinedDate) ||
+    formatSafeDateLabel(currentUserData.joinedAt) ||
+    formatSafeDateLabel(currentUserData.createdAt) ||
+    formatSafeDateLabel(currentUserData.created_at) ||
+    (safeMonetizationStatus ? `Monetization: ${safeMonetizationStatus}` : 'Active Member');
   
   const totalViewsCount = React.useMemo(() => {
-    const sumFromMedia = userMedia.reduce((acc, m) => acc + (parseInt(m.views) || 0), 0);
-    const profileViews = Number(currentUserData.videoViewsCount ?? currentUserData.totalViews ?? 0);
+    const sumFromMedia = userMedia.reduce((acc, m) => acc + (parseInt(String(m.views ?? 0), 10) || 0), 0);
+    const profileViews = Number(currentUserData.videoViewsCount ?? currentUserData.totalViews ?? 0) || 0;
     return Math.max(sumFromMedia, profileViews);
   }, [userMedia, currentUserData]);
 
@@ -487,16 +521,16 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
 
           <div className="flex items-center gap-3">
             <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-bold text-xs ${
-              currentUserData.status === 'Active'
+              safeStatus === 'Active'
                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                : currentUserData.status === 'Suspended'
+                : safeStatus === 'Suspended'
                 ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                 : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
             }`}>
               <span className={`w-2 h-2 rounded-full ${
-                currentUserData.status === 'Active' ? 'bg-emerald-400' : currentUserData.status === 'Suspended' ? 'bg-amber-400' : 'bg-rose-400'
+                safeStatus === 'Active' ? 'bg-emerald-400' : safeStatus === 'Suspended' ? 'bg-amber-400' : 'bg-rose-400'
               }`} />
-              {currentUserData.status || 'Active'}
+              {safeStatus}
             </span>
 
             <button 
@@ -514,14 +548,14 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
           <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6">
             <div className="relative shrink-0">
               <img 
-                src={currentUserData.photoURL || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80'} 
-                alt={currentUserData.displayName}
+                src={safePhotoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200&auto=format&fit=crop&q=80'} 
+                alt={safeDisplayName}
                 className="w-24 h-24 sm:w-28 sm:h-28 rounded-3xl object-cover border-4 border-slate-700 shadow-2xl ring-4 ring-slate-800/80" 
               />
               <span className={`absolute -bottom-1.5 -right-1.5 w-6 h-6 rounded-full border-2 border-slate-900 flex items-center justify-center ${
-                currentUserData.status === 'Active' ? 'bg-emerald-500' : currentUserData.status === 'Suspended' ? 'bg-amber-500' : 'bg-rose-500'
+                safeStatus === 'Active' ? 'bg-emerald-500' : safeStatus === 'Suspended' ? 'bg-amber-500' : 'bg-rose-500'
               }`}>
-                {currentUserData.status === 'Active' ? (
+                {safeStatus === 'Active' ? (
                   <CheckCircle2 size={13} className="text-white" />
                 ) : (
                   <ShieldAlert size={13} className="text-white" />
@@ -532,7 +566,7 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
             <div className="flex-1 text-center sm:text-left space-y-1.5">
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
                 <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                  {currentUserData.displayName || 'Unnamed User'}
+                  {safeDisplayName}
                 </h1>
                 <span className="bg-emerald-500/20 text-emerald-400 text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-md border border-emerald-500/30">
                   YouSnap Member
@@ -540,18 +574,18 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
               </div>
 
               <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-4 gap-y-1 text-xs text-slate-400">
-                <span className="font-mono text-slate-300">@{currentUserData.username || currentUserData.displayName?.toLowerCase().replace(/\s+/g, '_') || 'user'}</span>
+                <span className="font-mono text-slate-300">@{safeUsername}</span>
                 <span>•</span>
                 <span className="flex items-center gap-1 font-mono text-emerald-400">
-                  <Mail size={13} /> {currentUserData.email || 'No email registered'}
+                  <Mail size={13} /> {safeEmail || 'No email registered'}
                 </span>
                 <span>•</span>
-                <span className="font-mono text-slate-400">UID: {currentUserData.uid || currentUserData.id}</span>
+                <span className="font-mono text-slate-400">UID: {safeUid}</span>
               </div>
 
-              {currentUserData.bio && (
+              {safeBio && (
                 <p className="text-xs text-slate-300 pt-2 italic max-w-xl">
-                  "{currentUserData.bio}"
+                  "{safeBio}"
                 </p>
               )}
             </div>
@@ -619,21 +653,21 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
           {/* Account Restriction Notice Banner if Suspended or Banned */}
           {isRestricted ? (
             <div className={`p-5 rounded-2xl border shadow-xs space-y-2.5 ${
-              currentUserData.status === 'Banned' 
+              safeStatus === 'Banned' 
                 ? 'bg-rose-50 border-rose-200 text-rose-900' 
                 : 'bg-amber-50 border-amber-200 text-amber-900'
             }`}>
               <div className="flex items-center gap-2.5">
-                <ShieldAlert size={20} className={currentUserData.status === 'Banned' ? 'text-rose-600' : 'text-amber-600'} />
+                <ShieldAlert size={20} className={safeStatus === 'Banned' ? 'text-rose-600' : 'text-amber-600'} />
                 <h4 className="font-extrabold text-sm uppercase tracking-wide">
-                  Account Status: {currentUserData.status} (Restriction Active)
+                  Account Status: {safeStatus} (Restriction Active)
                 </h4>
               </div>
 
               <div className="bg-white/80 p-3.5 rounded-xl border border-slate-200/60 space-y-1 text-xs">
                 <p className="font-bold text-slate-700">Reason:</p>
                 <p className="font-medium text-slate-900 italic leading-relaxed">
-                  "{currentUserData.suspendReason || currentUserData.banReason || 'Violation of YouSnap safety, copyright, and community standards.'}"
+                  "{safeSuspendReason}"
                 </p>
               </div>
 
@@ -679,7 +713,7 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
                 <Video className="mx-auto text-slate-300 mb-2" size={32} />
                 <p className="text-xs font-bold text-slate-600">No media uploads found for this user.</p>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Posts ({currentUserData.postCount || 0}), Photos ({currentUserData.photoUploadsCount || 0}), Stories ({currentUserData.storiesUploadedCount || 0}) synced when uploaded to Firestore.
+                  Posts ({Number(currentUserData.postCount) || 0}), Photos ({Number(currentUserData.photoUploadsCount) || 0}), Stories ({Number(currentUserData.storiesUploadedCount) || 0}) synced when uploaded to Firestore.
                 </p>
               </div>
             ) : (
@@ -692,8 +726,8 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
                   >
                     {(media.thumbnailURL || media.mediaUrl) && (
                       <img 
-                        src={media.thumbnailURL || media.mediaUrl} 
-                        alt={media.caption}
+                        src={toSafeText(media.thumbnailURL || media.mediaUrl)} 
+                        alt={toSafeText(media.caption, 'Media')}
                         className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition duration-300" 
                       />
                     )}
@@ -702,16 +736,16 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
                     {/* Type Badge */}
                     <span className="absolute top-3 left-3 px-2 py-0.5 bg-black/60 backdrop-blur-xs text-white rounded-md text-[10px] font-bold uppercase tracking-wider flex items-center gap-1">
                       {media.mediaKind === 'Photo' ? <ImageIcon size={10} /> : <Play size={10} className="fill-white" />}
-                      {media.sourceLabel || media.mediaKind}
+                      {toSafeText(media.sourceLabel || media.mediaKind, 'Media')}
                     </span>
 
                     <div className="relative p-3 z-10 space-y-1 text-white">
                       <p className="text-xs font-bold line-clamp-1 group-hover:text-emerald-300 transition">
-                        {media.caption || 'YouSnap Media'}
+                        {toSafeText(media.caption, 'YouSnap Media')}
                       </p>
                       <div className="flex items-center gap-3 text-[10px] text-slate-300 font-mono">
-                        <span className="flex items-center gap-1"><Eye size={11} /> {parseInt(media.views || 0).toLocaleString()}</span>
-                        <span className="flex items-center gap-1"><ThumbsUp size={11} /> {parseInt(media.likes || 0).toLocaleString()}</span>
+                        <span className="flex items-center gap-1"><Eye size={11} /> {(parseInt(String(media.views ?? 0), 10) || 0).toLocaleString()}</span>
+                        <span className="flex items-center gap-1"><ThumbsUp size={11} /> {(parseInt(String(media.likes ?? 0), 10) || 0).toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
@@ -792,8 +826,8 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
           <div className="bg-white rounded-3xl max-w-xl w-full overflow-hidden shadow-2xl border border-slate-100 animate-in fade-in zoom-in duration-150">
             <div className="p-4 bg-slate-900 text-white flex justify-between items-center">
               <div>
-                <h3 className="font-bold text-sm truncate max-w-md">{selectedMedia.caption || 'Media Preview'}</h3>
-                <p className="text-[10px] text-slate-400 font-mono">ID: {selectedMedia.videoId || selectedMedia.id}</p>
+                <h3 className="font-bold text-sm truncate max-w-md">{toSafeText(selectedMedia.caption, 'Media Preview')}</h3>
+                <p className="text-[10px] text-slate-400 font-mono">ID: {toSafeText(selectedMedia.videoId || selectedMedia.id)}</p>
               </div>
               <button onClick={() => setSelectedMedia(null)} className="text-slate-400 hover:text-white p-1">
                 <X size={18} />
@@ -804,8 +838,8 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
               <div className="aspect-video bg-black rounded-2xl overflow-hidden shadow-inner flex items-center justify-center">
                 {selectedMedia.mediaKind === 'Photo' || (!selectedMedia.videoURL && (selectedMedia.thumbnailURL || selectedMedia.mediaUrl)) ? (
                   <img 
-                    src={selectedMedia.thumbnailURL || selectedMedia.mediaUrl} 
-                    alt={selectedMedia.caption} 
+                    src={toSafeText(selectedMedia.thumbnailURL || selectedMedia.mediaUrl)} 
+                    alt={toSafeText(selectedMedia.caption, 'Media')} 
                     className="w-full h-full object-contain"
                   />
                 ) : (
@@ -813,9 +847,9 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
                     controls 
                     autoPlay 
                     playsInline 
-                    poster={selectedMedia.thumbnailURL}
+                    poster={toSafeText(selectedMedia.thumbnailURL)}
                     className="w-full h-full object-contain"
-                    src={selectedMedia.videoURL}
+                    src={toSafeText(selectedMedia.videoURL)}
                   />
                 )}
               </div>
@@ -823,14 +857,14 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-100">
                 <div className="space-y-0.5">
                   <p className="font-bold text-slate-900">
-                    {selectedMedia.views || 0} Views • {selectedMedia.likes || 0} Likes
+                    {Number(selectedMedia.views) || 0} Views • {Number(selectedMedia.likes) || 0} Likes
                     {isMediaRestricted(selectedMedia) && (
                       <span className="ml-2 px-1.5 py-0.5 bg-rose-100 text-rose-700 rounded text-[10px]">
-                        {selectedMedia.status}
+                        {toSafeText(selectedMedia.status, 'Restricted')}
                       </span>
                     )}
                   </p>
-                  <p className="text-[10px] text-slate-400">Uploaded by @{currentUserData.username || currentUserData.displayName} • /{selectedMedia.sourceCollection}</p>
+                  <p className="text-[10px] text-slate-400">Uploaded by @{safeUsername} • /{toSafeText(selectedMedia.sourceCollection)}</p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -876,7 +910,7 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
                     {actionType === 'Ban' ? 'Ban User Account' : 'Suspend User Account'}
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Target: {currentUserData.displayName} (@{currentUserData.username || 'user'})
+                    Target: {safeDisplayName} (@{safeUsername})
                   </p>
                 </div>
               </div>
@@ -958,7 +992,7 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
             <div className="text-center space-y-1">
               <h3 className="text-base font-black text-slate-900">Delete User from Firestore?</h3>
               <p className="text-xs text-slate-500 leading-relaxed">
-                This permanently removes <span className="font-bold text-slate-800">{currentUserData.displayName}</span> (<span className="font-mono">{currentUserData.email || userDocId}</span>) from the Admin Panel and Firestore <code className="text-rose-600 font-bold">/users</code>.
+                This permanently removes <span className="font-bold text-slate-800">{safeDisplayName}</span> (<span className="font-mono">{safeEmail || userDocId || safeUid}</span>) from the Admin Panel and Firestore <code className="text-rose-600 font-bold">/users</code>.
               </p>
             </div>
 
@@ -1007,7 +1041,7 @@ export default function UserDetailsModal({ user, isOpen, onClose, showToast }: U
                 <div>
                   <h3 className="font-black text-slate-900 text-sm">Send Message to User</h3>
                   <p className="text-[11px] text-slate-500">
-                    To: {currentUserData.displayName} (@{currentUserData.username || 'user'}) • UID: {currentUserData.uid || userDocId}
+                    To: {safeDisplayName} (@{safeUsername}) • UID: {safeUid}
                   </p>
                 </div>
               </div>

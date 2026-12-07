@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useState, useEffect } from 'react';
+import { Component, ErrorInfo, ReactNode, useCallback, useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import { ModerationItem } from './components/ModerationQueue';
@@ -20,17 +20,97 @@ import { enforceHttpsTransport, initSecurityKeystore, secureStorage } from './li
 import { AlertTriangle, CheckCircle2, Trash2, Send } from 'lucide-react';
 import AdminLogin from './components/AdminLogin';
 
+interface ErrorBoundaryProps {
+  resetKey: string;
+  onResetToDashboard: () => void;
+  children: ReactNode;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class ContentErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, errorMessage: '' };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Unexpected rendering error.',
+    };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('Admin view error:', error, info);
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="bg-white border border-rose-200 rounded-3xl p-8 max-w-xl mx-auto mt-8 text-center shadow-sm space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto border border-rose-100">
+            <AlertTriangle size={24} />
+          </div>
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900">Something went wrong loading this view</h2>
+            <p className="text-xs text-slate-500 mt-1">{this.state.errorMessage}</p>
+          </div>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition"
+            >
+              Retry View
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, errorMessage: '' });
+                this.props.onResetToDashboard();
+              }}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+            >
+              Back to Dashboard
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [, setAdminEmail] = useState<string>('');
 
   const [activeView, setActiveView] = useState('Dashboard');
+  const [targetUserForUsers, setTargetUserForUsers] = useState<any | null>(null);
   const [externalPreviewVideo, setExternalPreviewVideo] = useState<ModerationItem | null>(null);
   const [warningModalVideo, setWarningModalVideo] = useState<ModerationItem | null>(null);
   const [deleteModalVideo, setDeleteModalVideo] = useState<ModerationItem | null>(null);
   const [warningReason, setWarningReason] = useState<string>('');
   const [actionNoticeToast, setActionNoticeToast] = useState<string | null>(null);
+
+  const handleOpenUserProfileInUsers = useCallback((userObj: any) => {
+    if (!userObj) return;
+    setTargetUserForUsers(userObj);
+    setActiveView('Users');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleClearTargetUserForUsers = useCallback(() => {
+    setTargetUserForUsers(null);
+  }, []);
 
   const {
     notifications: liveNotifications,
@@ -125,7 +205,12 @@ export default function App() {
       case 'Dashboard':
         return <FirestoreDashboard onNavigate={setActiveView} />;
       case 'Users':
-        return <UsersPage />;
+        return (
+          <UsersPage
+            initialSelectedUser={targetUserForUsers}
+            onClearInitialSelectedUser={handleClearTargetUserForUsers}
+          />
+        );
       case 'Videos':
         return <VideosPage />;
       case 'Reports':
@@ -133,7 +218,7 @@ export default function App() {
       case 'Restricted Accounts':
         return <FirestoreRestrictedAccounts />;
       case 'Monetization':
-        return <MonetizationPage />;
+        return <MonetizationPage onOpenUserProfile={handleOpenUserProfileInUsers} />;
       case 'Support':
         return <FirestoreSupport />;
       case 'Notifications':
@@ -167,7 +252,12 @@ export default function App() {
           onBellClick={() => setActiveView('Notifications')} 
         />
         <main className="p-6 relative flex-1">
-          {renderContent()}
+          <ContentErrorBoundary
+            resetKey={activeView}
+            onResetToDashboard={() => setActiveView('Dashboard')}
+          >
+            {renderContent()}
+          </ContentErrorBoundary>
 
           {/* Action Notice Toast Notification */}
           {actionNoticeToast && (
